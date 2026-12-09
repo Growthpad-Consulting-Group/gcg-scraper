@@ -24,7 +24,7 @@ const NotificationsContext = createContext<NotificationsContextValue | undefined
 
 const CACHE_KEY = "notifications_cache";
 const CACHE_DURATION = 5 * 60 * 1000;
-const POLL_INTERVAL_MS = 60 * 1000;
+const POLL_INTERVAL_MS = 3 * 60 * 1000;
 
 export function NotificationsProvider({ children }: { children: ReactNode }) {
   const [notifications, setNotifications] = useState<Notification[]>([]);
