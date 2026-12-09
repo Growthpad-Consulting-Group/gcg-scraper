@@ -3,8 +3,7 @@ import { createServerSupabaseClient } from "@/shared/lib/supabase/server";
 import { startGoogleMapsRun, getRunStatus, getDatasetItems, abortRun } from "./apify";
 import { isJobCanceled } from "@/features/scraping/api/jobStatus";
 import { extractCountryCode } from "@/shared/lib/countryCodes";
-
-const MAX_POLLS = 40; // ~10 minutes at 15s apart, generous for an Apify Google Maps run
+import { APIFY_MAX_POLLS, APIFY_POLL_INTERVAL } from "./apify-polling";
 
 export const runGmbScrapeJob = inngest.createFunction(
   { id: "run-gmb-scrape-job", retries: 1, triggers: { event: "leads/gmb.queued" } },
@@ -24,19 +23,23 @@ export const runGmbScrapeJob = inngest.createFunction(
       );
 
       let status: string = "RUNNING";
-      for (let i = 0; i < MAX_POLLS; i++) {
-        if (await step.run(`check-canceled-${i}`, () => isJobCanceled(supabase, jobId))) {
+      for (let i = 0; i < APIFY_MAX_POLLS; i++) {
+        // One step per poll: cancel check, status read and progress write together.
+        const poll = await step.run(`poll-${i}`, async () => {
+          if (await isJobCanceled(supabase, jobId)) return { canceled: true, status: "CANCELED" };
+          const current = await getRunStatus(runId, apiKey);
+          if (current === "RUNNING" || current === "READY") {
+            await supabase.from("scrape_jobs").update({ progress: { stage: "running", pollCount: i + 1 } }).eq("id", jobId);
+          }
+          return { canceled: false, status: current };
+        });
+        if (poll.canceled) {
           await step.run("abort-apify-run", () => abortRun(runId, apiKey));
           return { jobId, status: "canceled" };
         }
-
-        status = await step.run(`poll-${i}`, () => getRunStatus(runId, apiKey));
+        status = poll.status;
         if (status !== "RUNNING" && status !== "READY") break;
-
-        await step.run(`progress-${i}`, async () => {
-          await supabase.from("scrape_jobs").update({ progress: { stage: "running", pollCount: i + 1 } }).eq("id", jobId);
-        });
-        await step.sleep(`wait-${i}`, "15s");
+        await step.sleep(`wait-${i}`, APIFY_POLL_INTERVAL);
       }
 
       if (status !== "SUCCEEDED") {

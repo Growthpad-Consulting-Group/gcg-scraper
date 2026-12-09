@@ -171,7 +171,7 @@ function Card({
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
 /** Refresh interval while the tab is visible. Scheduled runs finish in minutes, so 15s was needlessly frequent. */
-const OVERVIEW_POLL_MS = 60 * 1000;
+const OVERVIEW_POLL_MS = 2 * 60 * 1000;
 const OVERVIEW_FULL_REFRESH_MS = 5 * 60 * 1000;
 
 export default function OverviewPage() {

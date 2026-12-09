@@ -3,8 +3,7 @@ import { createServerSupabaseClient } from "@/shared/lib/supabase/server";
 import { getRunStatus, getDatasetItems, abortRun } from "./apify";
 import { startLinkedInSearch, extractLinkedInUsername, enrichLinkedInEmails } from "./apifyLinkedIn";
 import { isJobCanceled } from "@/features/scraping/api/jobStatus";
-
-const MAX_POLLS = 40; // ~10 minutes at 15s apart
+import { APIFY_MAX_POLLS, APIFY_POLL_INTERVAL } from "./apify-polling";
 
 // LinkedIn is inherently less reliable than GMB/tenders (LinkedIn actively fights scraping
 // upstream of the actor we call) — this job treats a failed or empty run as a normal "done"
@@ -31,19 +30,23 @@ export const runLinkedInScrapeJob = inngest.createFunction(
       );
 
       let status: string = "RUNNING";
-      for (let i = 0; i < MAX_POLLS; i++) {
-        if (await step.run(`check-canceled-${i}`, () => isJobCanceled(supabase, jobId))) {
+      for (let i = 0; i < APIFY_MAX_POLLS; i++) {
+        // One step per poll: cancel check, status read and progress write together.
+        const poll = await step.run(`poll-${i}`, async () => {
+          if (await isJobCanceled(supabase, jobId)) return { canceled: true, status: "CANCELED" };
+          const current = await getRunStatus(runId, apiKey);
+          if (current === "RUNNING" || current === "READY") {
+            await supabase.from("scrape_jobs").update({ progress: { stage: "running", pollCount: i + 1 } }).eq("id", jobId);
+          }
+          return { canceled: false, status: current };
+        });
+        if (poll.canceled) {
           await step.run("abort-apify-run", () => abortRun(runId, apiKey));
           return { jobId, leadsFound: 0, status: "canceled" };
         }
-
-        status = await step.run(`poll-${i}`, () => getRunStatus(runId, apiKey));
+        status = poll.status;
         if (status !== "RUNNING" && status !== "READY") break;
-
-        await step.run(`progress-${i}`, async () => {
-          await supabase.from("scrape_jobs").update({ progress: { stage: "running", pollCount: i + 1 } }).eq("id", jobId);
-        });
-        await step.sleep(`wait-${i}`, "15s");
+        await step.sleep(`wait-${i}`, APIFY_POLL_INTERVAL);
       }
 
       if (status !== "SUCCEEDED") {
